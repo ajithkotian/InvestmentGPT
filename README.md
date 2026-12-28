@@ -4,6 +4,8 @@ A React + TypeScript voice conversation studio built with [`@elevenlabs/react`](
 
 Connect directly to your personal ElevenLabs workspace and talk back-and-forth with your deployed voice agent over speakers or headphones — complete with natural **turn-taking**, **live barge-in interruption handling**, **audio device routing**, and a **real-time transcript**.
 
+> For a non-technical, executive-friendly overview of how the system works, see [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Features
 
 - **Workspace & Agent Integration**
