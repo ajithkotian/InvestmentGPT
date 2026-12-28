@@ -38,6 +38,7 @@ import {
   previewGeminiVoiceApi,
 } from "@/lib/podcast-api";
 import { Button } from "@/components/ui/button";
+import { logClientFlow } from "@/lib/logger";
 
 interface PodcastStudioPageProps {
   open: boolean;
@@ -261,6 +262,12 @@ export function PodcastStudioPage({
     setGeneratingStep("script");
     setError(null);
     setNotice(null);
+    logClientFlow("info", "PODCAST", "script.clicked", {
+      topic: topic.trim(),
+      style,
+      durationMinutes,
+      sourceCount: selectedSourceIds.length,
+    });
     try {
       const res = await generatePodcastScriptApi({
         geminiApiKey: sessionGeminiKey,
@@ -306,6 +313,12 @@ export function PodcastStudioPage({
 
     setGeneratingStep("audio");
     setError(null);
+    logClientFlow("info", "PODCAST", "audio.clicked", {
+      title: titleToUse || topic.trim(),
+      host1Voice,
+      host2Voice,
+      ttsModel,
+    });
     try {
       const ep = await generatePodcastAudioApi({
         geminiApiKey: sessionGeminiKey,
@@ -361,6 +374,12 @@ export function PodcastStudioPage({
     setGeneratingStep("script");
     setError(null);
     setNotice(null);
+    logClientFlow("info", "PODCAST", "script.clicked", {
+      topic: topic.trim(),
+      style,
+      durationMinutes,
+      sourceCount: selectedSourceIds.length,
+    });
     try {
       const scriptRes = await generatePodcastScriptApi({
         geminiApiKey: sessionGeminiKey,

@@ -1,11 +1,49 @@
 # InvestorGPT — Executive & Business Architecture Overview
 
 > [!NOTE]
-> This guide is written for senior leaders, business stakeholders, and non-technical audiences. It explains **what InvestorGPT does**, **how the pieces fit together**, and **how trust, privacy, and approved research controls are enforced**.
+> This guide is written for users InvestorGPT. It explains **what InvestorGPT does**, **how the pieces fit together**, and **how trust, privacy, and approved research controls are enforced**.
 
 ---
 
-## What This Project Does (In Plain English)
+## Data Sources & Knowledge Pipeline (RAG)
+
+InvestorGPT draws **exclusively** from approved UBS research sources and any additional documents uploaded locally by the user — ensuring insights never pull from unapproved external banks or generic web guesses.
+
+### Primary Data Sources
+1. **UBS Wealth Management Insights:** https://www.ubs.com/global/en/wealthmanagement/insights.html
+2. **UBS Chief Investment Office — House View Daily:** https://www.ubs.com/global/en/wealthmanagement/insights/chief-investment-office/house-view/daily.html
+3. **User-Uploaded Local Documents:** Optional PDFs, Word docs, Markdown, HTML, CSV, or text files added directly in the **Knowledge Base Hub** (over and above the UBS sources).
+
+### From Raw Articles to Intelligent Answers
+
+```mermaid
+flowchart LR
+    S1["UBS Wealth Management Insights"] --> EX["1. Extract & Clean"]
+    S2["UBS CIO House View Daily"] --> EX
+    S3["Local Uploaded Docs"] --> EX
+    EX --> DD["2. Deduplicate (URL, Title & Content Hash)"]
+    DD --> CH["3. Chunk (Split into Focused Passages)"]
+    CH --> EM["4. Embed (Convert Meaning to Vectors)"]
+    EM --> VDB[("5. Vector Database (Semantic Index)")]
+    VDB --> RAG["6. RAG Retrieval (Fetch Most Relevant Passages)"]
+    RAG --> O1["Text Chat"]
+    RAG --> O2["Live Speak / Voice"]
+    RAG --> O3["Two-Way Conversation (with Barge-In)"]
+    RAG --> O4["2-Min AI Podcast Briefings"]
+```
+
+| Stage | What Happens (Plain English) | Why It Matters |
+| :--- | :--- | :--- |
+| **1. Extract & Clean** | Content is pulled from approved UBS articles (or pasted/uploaded locally) and stripped of clutter like menus, formatting noise, and scripts. | Feeds clean, readable research into the system. |
+| **2. Deduplicate** | Every article is checked by canonical URL, normalized title, and content fingerprint so repeats are skipped automatically. | Keeps answers sharp and avoids redundant storage. |
+| **3. Chunk** | Long PDFs and articles are broken down into smaller, focused passages that preserve context. | Lets the AI pinpoint exact facts instead of wading through 50-page files. |
+| **4. Embed** | Each passage is converted into a numerical meaning fingerprint (*vector embedding*). | Enables semantic search — matching the *intent* of a question, not just exact keywords. |
+| **5. Vector Database** | All embedded chunks are stored in a searchable vector database tied to the approved Knowledge Base. | Fast, accurate lookup across all UBS research and uploaded docs. |
+| **6. RAG Generation** | Whenever a user **chats**, **speaks**, holds a **live conversation**, or generates a **podcast**, **RAG** (*Retrieval-Augmented Generation*) retrieves only the most relevant passages first and grounds every response in them. | Delivers accurate, cited, UBS-only answers across every experience. |
+
+---
+
+## What This Project Does 
 
 **InvestorGPT** is an interactive AI investment research studio built around **trusted, approved research only** (such as UBS Chief Investment Office outlooks and uploaded internal documents). Instead of reading long PDF reports, users can **speak, chat, or listen** to market insights in four seamless ways:
 
@@ -45,12 +83,14 @@ flowchart TB
         Rules["Strict Grounding & Deduplication Engine (Approved Sources Only, No Duplicates)"]
     end
 
-    %% Layer 4: Storage & AI Services
-    subgraph L4["4. Local Storage & AI Intelligence Services"]
+    %% Layer 4: Data Sources, Vector DB & AI Services
+    subgraph L4["4. Data Sources, Vector Database & AI Services"]
+        Sources["Approved Data Sources (UBS Wealth Management Insights, UBS CIO House View Daily & Local Uploads)"]
+        Pipeline["Knowledge Pipeline (Extract -> Deduplicate -> Chunk -> Embed)"]
+        VectorDB[("Vector Database (Semantic Search Index for Approved Research)")]
         DB_Local[("Private Local Storage (User History, Curated Articles & Podcast Audio)")]
-        AI_Voice["Real-Time Voice & Search AI (Live Speech, Barge-In & Report Lookup / RAG)"]
-        AI_Pod["Script & Multi-Speaker Audio AI (Two-Host Dialogue & Studio Narration)"]
-        Sources["Trusted Research Sources (Approved UBS Reports & Uploaded Local Files)"]
+        AI_Voice["Real-Time Voice & Chat AI (RAG-Grounded Speak, Chat & Barge-In)"]
+        AI_Pod["Script & Multi-Speaker Audio AI (RAG-Grounded 2-Min Podcasts)"]
     end
 
     %% Flows
@@ -68,9 +108,11 @@ flowchart TB
     Rules --> DB_Local
     Rules --> AI_Voice
     Rules --> AI_Pod
-    Sources -->|"Approved content only"| UI_KB
-    UI_KB -->|"Indexed for lookup"| AI_Voice
-    AI_Voice -->|"Verified research text"| AI_Pod
+    Sources -->|"Approved UBS & local files"| UI_KB
+    UI_KB --> Pipeline
+    Pipeline --> VectorDB
+    VectorDB -->|"RAG context retrieval"| AI_Voice
+    VectorDB -->|"RAG context retrieval"| AI_Pod
     AI_Pod -->|"Saved audio briefings"| DB_Local
 ```
 
@@ -96,20 +138,22 @@ sequenceDiagram
     participant AI as Voice / Podcast AI
     participant Store as Local User History
 
-    Note over User,Store: Flow A — Live Voice or Text Question
+    Note over User,Store: Flow A — Live Voice, Conversation or Text Chat (RAG)
     User->>Studio: Asks a question (voice or typed)
     Studio->>Gate: Secure session request (no exposed keys)
-    Gate->>AI: Connects live conversation
-    AI->>KB: Looks up matching passages in approved reports
-    KB-->>AI: Returns verified excerpts only
-    AI-->>Studio: Speaks / streams concise, cited answer
+    Gate->>AI: Connects live conversation or chat
+    AI->>KB: Semantic RAG lookup in Vector Database
+    KB-->>AI: Returns top matching embedded chunks
+    AI-->>Studio: Speaks / streams concise, grounded answer
     Studio->>Store: Saves prompt, interruptions & reply under user
 
-    Note over User,Store: Flow B — 2-Minute Podcast Briefing
-    User->>Studio: Picks topic, sources & two host voices
+    Note over User,Store: Flow B — 2-Minute Podcast Briefing (RAG)
+    User->>Studio: Picks topic, approved sources & two host voices
     Studio->>Gate: Requests grounded dialogue & audio
-    Gate->>AI: Writes script strictly from selected reports
-    AI-->>Gate: Returns multi-speaker studio audio
+    Gate->>KB: Retrieves relevant approved report content
+    KB-->>Gate: Returns verified UBS & uploaded passages
+    Gate->>AI: Writes script & generates multi-speaker studio audio
+    AI-->>Gate: Returns playable audio briefing
     Gate->>Store: Saves audio copy & transcript under user
     Store-->>User: Instant replay & download anytime
 ```

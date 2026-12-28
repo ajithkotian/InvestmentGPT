@@ -47,6 +47,14 @@ import {
   synthesizeAndSavePodcast,
   synthesizeVoicePreview,
 } from "./server/gemini-podcast";
+import {
+  clearFlowLogs,
+  getRecentLogs,
+  logFlow,
+  recordLogEntry,
+  type LogFlow,
+  type LogLevel,
+} from "./server/logger";
 
 function proxyElevenLabs(
   apiPath: string,
@@ -134,6 +142,104 @@ function createApiMiddleware(env: Record<string, string>) {
     }
 
     const url = new URL(rawUrl, "http://localhost");
+    const reqStartMs = Date.now();
+    const isLogsRoute = url.pathname === "/api/logs";
+
+    // Automatically log every API request's status code & duration (skip noisy /api/logs polling)
+    if (!isLogsRoute) {
+      res.once("finish", () => {
+        const status = res.statusCode;
+        const flow: LogFlow = url.pathname.startsWith("/api/history/")
+          ? "HISTORY"
+          : url.pathname.startsWith("/api/kb/")
+          ? "KB"
+          : url.pathname.startsWith("/api/podcast/")
+          ? "PODCAST"
+          : url.pathname === "/api/conversation-token" ||
+            url.pathname === "/api/signed-url"
+          ? "AUTH"
+          : "HTTP";
+        logFlow(
+          status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          flow,
+          `http.${(req.method || "GET").toLowerCase()}`,
+          { path: url.pathname, status },
+          { durationMs: Date.now() - reqStartMs }
+        );
+      });
+    }
+
+    // Unified server + client execution flow logs
+    if (isLogsRoute) {
+      if (req.method === "GET") {
+        const limitParam = url.searchParams.get("limit");
+        const limitRaw = limitParam ? Number(limitParam) : NaN;
+        const logs = getRecentLogs({
+          flow: url.searchParams.get("flow"),
+          level: url.searchParams.get("level"),
+          source: url.searchParams.get("source"),
+          search: url.searchParams.get("search"),
+          limit: Number.isFinite(limitRaw) ? limitRaw : 200,
+        });
+        return sendJson(res, 200, { logs });
+      }
+      if (req.method === "POST") {
+        try {
+          const body = await readJsonBody(req, 512 * 1024);
+          const entries = Array.isArray(body.entries) ? body.entries : [];
+          for (const raw of entries.slice(0, 50)) {
+            if (!raw || typeof raw !== "object") continue;
+            const e = raw as Record<string, unknown>;
+            const level: LogLevel =
+              e.level === "debug" ||
+              e.level === "warn" ||
+              e.level === "error"
+                ? e.level
+                : "info";
+            const allowedFlows = [
+              "HTTP",
+              "AUTH",
+              "VOICE",
+              "CHAT",
+              "HISTORY",
+              "KB",
+              "RAG",
+              "PODCAST",
+              "DEVICE",
+              "SYSTEM",
+            ];
+            const flow: LogFlow =
+              typeof e.flow === "string" && allowedFlows.includes(e.flow)
+                ? (e.flow as LogFlow)
+                : "SYSTEM";
+            if (typeof e.step !== "string" || !e.step.trim()) continue;
+            recordLogEntry({
+              source: "client",
+              level,
+              flow,
+              step: e.step.trim().slice(0, 80),
+              message: typeof e.message === "string" ? e.message : undefined,
+              durationMs:
+                typeof e.durationMs === "number" ? e.durationMs : undefined,
+              timestamp:
+                typeof e.timestamp === "string" ? e.timestamp : undefined,
+              meta:
+                e.meta && typeof e.meta === "object"
+                  ? (e.meta as Record<string, unknown>)
+                  : undefined,
+            });
+          }
+          return sendJson(res, 200, { ok: true });
+        } catch {
+          return sendJson(res, 400, { error: "Invalid log batch" });
+        }
+      }
+      if (req.method === "DELETE") {
+        clearFlowLogs();
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
     const envApiKey = env.ELEVENLABS_API_KEY?.trim() ?? "";
     const headerApiKey =
       typeof req.headers["x-elevenlabs-api-key"] === "string"
@@ -216,6 +322,12 @@ function createApiMiddleware(env: Record<string, string>) {
               startedAt:
                 typeof body.startedAt === "string" ? body.startedAt : undefined,
               messages: body.messages,
+            });
+            logFlow("info", "HISTORY", "session.created", {
+              sessionId: session.id,
+              userId: session.userId,
+              connectionType: session.connectionType,
+              agentName: session.agentName,
             });
             return sendJson(res, 201, { session });
           }
@@ -733,6 +845,12 @@ function createApiMiddleware(env: Record<string, string>) {
 
           // Mirror every generated podcast into unified per-user History DB
           upsertPodcastHistorySession(episode);
+          logFlow("info", "HISTORY", "podcast.recorded", {
+            episodeId: episode.id,
+            userId: episode.userId,
+            title: episode.title,
+            durationSecs: episode.estimatedDurationSecs,
+          });
 
           return sendJson(res, 201, { episode });
         }
@@ -1316,9 +1434,16 @@ function createApiMiddleware(env: Record<string, string>) {
         if (!agentId) {
           return sendJson(res, 400, { error: "Missing agent_id parameter" });
         }
+        logFlow("info", "AUTH", "conversation_token.requested", { agentId });
         const upstream = await proxyElevenLabs(
           `/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`,
           apiKey
+        );
+        logFlow(
+          upstream.statusCode >= 400 ? "error" : "info",
+          "AUTH",
+          "conversation_token.response",
+          { agentId, statusCode: upstream.statusCode }
         );
         res.statusCode = upstream.statusCode;
         res.setHeader("Content-Type", upstream.contentType);
@@ -1331,9 +1456,16 @@ function createApiMiddleware(env: Record<string, string>) {
         if (!agentId) {
           return sendJson(res, 400, { error: "Missing agent_id parameter" });
         }
+        logFlow("info", "AUTH", "signed_url.requested", { agentId });
         const upstream = await proxyElevenLabs(
           `/v1/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(agentId)}`,
           apiKey
+        );
+        logFlow(
+          upstream.statusCode >= 400 ? "error" : "info",
+          "AUTH",
+          "signed_url.response",
+          { agentId, statusCode: upstream.statusCode }
         );
         res.statusCode = upstream.statusCode;
         res.setHeader("Content-Type", upstream.contentType);

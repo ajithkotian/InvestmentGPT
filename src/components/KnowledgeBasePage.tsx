@@ -42,6 +42,7 @@ import {
   uploadLocalDocToElevenLabs,
 } from "@/lib/kb-api";
 import { Button } from "@/components/ui/button";
+import { logClientFlow } from "@/lib/logger";
 
 interface KnowledgeBasePageProps {
   open: boolean;
@@ -173,6 +174,7 @@ export function KnowledgeBasePage({
     setSyncingUbs(true);
     setError(null);
     setNotice(null);
+    logClientFlow("info", "KB", "ubs_sync.clicked");
     try {
       const res = await triggerUbsSync();
       setSyncResults(res.results);
@@ -353,6 +355,11 @@ export function KnowledgeBasePage({
     setUploadingFile(true);
     setError(null);
     setNotice(null);
+    logClientFlow("info", "KB", "file_upload.start", {
+      fileName: selectedFile.name,
+      sizeBytes: selectedFile.size,
+      autoAttach: autoAttachUpload,
+    });
     try {
       const res = await uploadLocalDocToElevenLabs(selectedFile, {
         name: uploadName.trim() || selectedFile.name,
@@ -451,6 +458,7 @@ export function KnowledgeBasePage({
     setEnforcingGrounding(true);
     setError(null);
     setNotice(null);
+    logClientFlow("info", "RAG", "strict_grounding.clicked", { agentId: agentId.trim() });
     try {
       await enforceStrictGroundingOnAgent(agentId.trim(), sessionApiKey);
       await loadElevenLabs();

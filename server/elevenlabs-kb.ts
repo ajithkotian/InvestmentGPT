@@ -1,4 +1,5 @@
 import https from "https";
+import { logFlow } from "./logger";
 
 export interface RawUpstreamResponse {
   statusCode: number;
@@ -18,6 +19,7 @@ export function requestElevenLabs(
 ): Promise<RawUpstreamResponse> {
   return new Promise((resolve, reject) => {
     const method = options?.method ?? "GET";
+    const startMs = Date.now();
     const payload = options?.body
       ? typeof options.body === "string"
         ? Buffer.from(options.body, "utf8")
@@ -43,9 +45,23 @@ export function requestElevenLabs(
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
         res.on("end", () => {
+          const statusCode = res.statusCode ?? 500;
+          const bodyStr = Buffer.concat(chunks).toString("utf8");
+          logFlow(
+            statusCode >= 400 ? "warn" : "info",
+            "KB",
+            "upstream.response",
+            {
+              method,
+              path: apiPath.split("?")[0],
+              statusCode,
+              responseBytes: bodyStr.length,
+            },
+            { durationMs: Date.now() - startMs }
+          );
           resolve({
-            statusCode: res.statusCode ?? 500,
-            body: Buffer.concat(chunks).toString("utf8"),
+            statusCode,
+            body: bodyStr,
             contentType:
               typeof res.headers["content-type"] === "string"
                 ? res.headers["content-type"]
@@ -231,6 +247,15 @@ export async function updateAgentKnowledgeBase(
   if (res.statusCode < 200 || res.statusCode >= 300) {
     throw new Error(extractElevenLabsError(res));
   }
+  logFlow("info", "RAG", "agent_kb.updated", {
+    agentId,
+    attachedCount: nextKnowledgeBase.length,
+    ragPreserved: Boolean(preservedRag),
+    embeddingModel:
+      typeof preservedRag?.embedding_model === "string"
+        ? preservedRag.embedding_model
+        : undefined,
+  });
 }
 
 export async function triggerRagIndex(
@@ -239,6 +264,7 @@ export async function triggerRagIndex(
   model?: string
 ): Promise<Record<string, unknown> | null> {
   const embeddingModel = model || "e5_mistral_7b_instruct";
+  logFlow("info", "RAG", "index.start", { docId, embeddingModel });
   const res = await requestElevenLabs(
     `/v1/convai/knowledge-base/${encodeURIComponent(docId)}/rag-index`,
     apiKey,
@@ -249,13 +275,21 @@ export async function triggerRagIndex(
     }
   );
   if (res.statusCode < 200 || res.statusCode >= 300) {
+    const errMsg = extractElevenLabsError(res);
+    logFlow("error", "RAG", "index.failed", { docId, embeddingModel }, { message: errMsg });
     return {
       status: "error",
       model: embeddingModel,
-      error: extractElevenLabsError(res),
+      error: errMsg,
     };
   }
-  return parseUpstreamJson<Record<string, unknown>>(res);
+  const parsed = parseUpstreamJson<Record<string, unknown>>(res);
+  logFlow("info", "RAG", "index.requested", {
+    docId,
+    embeddingModel,
+    status: typeof parsed.status === "string" ? parsed.status : "unknown",
+  });
+  return parsed;
 }
 
 export const STRICT_KB_MARKER = "STRICT KNOWLEDGE BASE GROUNDING";
@@ -357,4 +391,9 @@ export async function enforceStrictGrounding(
   if (res.statusCode < 200 || res.statusCode >= 300) {
     throw new Error(extractElevenLabsError(res));
   }
+  logFlow("info", "RAG", "strict_grounding.applied", {
+    agentId,
+    attachedDocs: state.knowledgeBase.length,
+    ragPreserved: Boolean(state.rag),
+  });
 }

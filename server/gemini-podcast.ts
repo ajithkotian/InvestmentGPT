@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import https from "https";
 import crypto from "crypto";
+import { logFlow } from "./logger";
 
 export interface GeminiVoiceOption {
   id: string;
@@ -360,6 +361,17 @@ ${params.host2Name}: <spoken dialogue>
 KNOWLEDGE BASE SOURCES (${params.sourceNames.join(", ")}):
 ${params.sourceContext.slice(0, 65000)}`;
 
+  const startMs = Date.now();
+  logFlow("info", "PODCAST", "script.start", {
+    model: params.model,
+    topic: params.topic || "General briefing",
+    style: params.style,
+    durationMinutes: mins,
+    targetWords,
+    sourceCount: params.sourceNames.length,
+    sourceChars: params.sourceContext.length,
+  });
+
   const response = await callGeminiGenerateContent(params.model, params.apiKey, {
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: {
@@ -401,6 +413,20 @@ ${params.sourceContext.slice(0, 65000)}`;
       ? parsedLines.map((l) => `${l.speaker}: ${l.text}`).join("\n\n")
       : cleanedScript;
 
+  const wordCount = normalizedScriptText.split(/\s+/).filter(Boolean).length;
+  logFlow(
+    "info",
+    "PODCAST",
+    "script.done",
+    {
+      model: params.model,
+      title,
+      turns: parsedLines.length,
+      wordCount,
+    },
+    { durationMs: Date.now() - startMs }
+  );
+
   return {
     title,
     scriptText: normalizedScriptText,
@@ -430,6 +456,13 @@ export async function synthesizeAndSavePodcast(params: {
   const toneInstruction = params.tone || "warm, conversational, engaging";
 
   const ttsPrompt = `TTS the following ${toneInstruction} two-host podcast conversation between ${host1} and ${host2}. Keep pacing natural and lively like a financial deep-dive podcast:\n\n${params.scriptText}`;
+  const startMs = Date.now();
+  logFlow("info", "PODCAST", "audio.tts_start", {
+    model: params.ttsModel,
+    host1: `${host1} (${params.host1Voice || "Kore"})`,
+    host2: `${host2} (${params.host2Voice || "Charon"})`,
+    scriptChars: params.scriptText.length,
+  });
 
   const response = await callGeminiGenerateContent(
     params.ttsModel,
@@ -533,6 +566,21 @@ export async function synthesizeAndSavePodcast(params: {
   const db = readEpisodesDb();
   db.episodes.unshift(record);
   writeEpisodesDb(db);
+  logFlow(
+    "info",
+    "PODCAST",
+    "audio.saved",
+    {
+      episodeId: id,
+      userId: record.userId,
+      title: record.title,
+      sampleRate,
+      wavBytes: wavBuffer.length,
+      durationSecs: estimatedDurationSecs,
+      turns: lines.length,
+    },
+    { durationMs: Date.now() - startMs }
+  );
   return record;
 }
 
@@ -545,6 +593,11 @@ export async function synthesizeVoicePreview(params: {
   const sampleLine = `Hi, I'm ${
     params.speakerName?.trim() || params.voiceName
   }. Welcome to your InvestorGPT briefing, grounded strictly in your research library.`;
+  const startMs = Date.now();
+  logFlow("info", "PODCAST", "voice_preview.start", {
+    voiceName: params.voiceName,
+    model: params.ttsModel || "gemini-3.1-flash-tts-preview",
+  });
 
   const response = await callGeminiGenerateContent(
     params.ttsModel || "gemini-3.1-flash-tts-preview",
@@ -590,6 +643,18 @@ export async function synthesizeVoicePreview(params: {
   const wavBuffer = isAlreadyWav
     ? rawBuffer
     : pcm16ToWav(rawBuffer, sampleRate, 1, 16);
+
+  logFlow(
+    "info",
+    "PODCAST",
+    "voice_preview.done",
+    {
+      voiceName: params.voiceName,
+      sampleRate,
+      wavBytes: wavBuffer.length,
+    },
+    { durationMs: Date.now() - startMs }
+  );
 
   return {
     audioBase64: wavBuffer.toString("base64"),

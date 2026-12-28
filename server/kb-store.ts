@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import https from "https";
+import { logFlow } from "./logger";
 
 export const UBS_SOURCE_URLS = [
   {
@@ -298,6 +299,11 @@ export function addKbArticle(input: {
   );
 
   if (existing) {
+    logFlow("warn", "KB", "article.duplicate_skipped", {
+      title,
+      existingId: existing.id,
+      canonicalKey,
+    });
     return { article: existing, duplicate: true };
   }
 
@@ -337,6 +343,12 @@ export function addKbArticle(input: {
 
   db.articles.unshift(record);
   writeStore(db);
+  logFlow("info", "KB", "article.added", {
+    id: record.id,
+    source: record.source,
+    title: record.title,
+    contentChars: record.content.length,
+  });
   return { article: record, duplicate: false };
 }
 
@@ -379,9 +391,18 @@ export async function syncUbsSources(): Promise<{
   const checkedAt = new Date().toISOString();
 
   for (const src of UBS_SOURCE_URLS) {
+    const startMs = Date.now();
+    logFlow("info", "KB", "ubs_sync.fetch_start", { source: src.id, url: src.url });
     try {
       const res = await fetchUrlText(src.url);
       if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 429) {
+        logFlow(
+          "warn",
+          "KB",
+          "ubs_sync.blocked",
+          { source: src.id, httpStatus: res.statusCode },
+          { durationMs: Date.now() - startMs, message: "Source blocked automated fetch" }
+        );
         results.push({
           id: src.id,
           label: src.label,
@@ -434,6 +455,19 @@ export async function syncUbsSources(): Promise<{
         else addedCount += 1;
       }
 
+      logFlow(
+        "info",
+        "KB",
+        "ubs_sync.source_done",
+        {
+          source: src.id,
+          httpStatus: res.statusCode,
+          found: extracted.length,
+          added: addedCount,
+          duplicates: duplicateCount,
+        },
+        { durationMs: Date.now() - startMs }
+      );
       results.push({
         id: src.id,
         label: src.label,
@@ -447,6 +481,16 @@ export async function syncUbsSources(): Promise<{
         checkedAt,
       });
     } catch (err) {
+      logFlow(
+        "error",
+        "KB",
+        "ubs_sync.error",
+        { source: src.id },
+        {
+          durationMs: Date.now() - startMs,
+          message: err instanceof Error ? err.message : "Failed to reach UBS.",
+        }
+      );
       results.push({
         id: src.id,
         label: src.label,

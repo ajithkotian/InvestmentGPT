@@ -24,6 +24,7 @@ import {
   Settings2,
   Sparkles,
   Sun,
+  Terminal,
   X,
   Zap,
 } from "lucide-react";
@@ -61,6 +62,8 @@ import { WorkspaceDrawer } from "@/components/WorkspaceDrawer";
 import { HistoryPanel } from "@/components/HistoryPanel";
 import { KnowledgeBasePage } from "@/components/KnowledgeBasePage";
 import { PodcastStudioPage } from "@/components/PodcastStudioPage";
+import { LogsPanel } from "@/components/LogsPanel";
+import { logClientFlow } from "@/lib/logger";
 
 const STORAGE_KEY = "elevenlabs_voice_studio_prefs_v1";
 
@@ -220,6 +223,7 @@ function VoiceStudioInner({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [kbOpen, setKbOpen] = useState(false);
   const [podcastOpen, setPodcastOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
   const [mobileTranscriptOpen, setMobileTranscriptOpen] = useState(false);
   const [isMintingAuth, setIsMintingAuth] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
@@ -309,6 +313,7 @@ function VoiceStudioInner({
         setHistoryOpen(false);
         setKbOpen(false);
         setPodcastOpen(false);
+        setLogsOpen(false);
         setMobileTranscriptOpen(false);
         return;
       }
@@ -860,6 +865,17 @@ function VoiceStudioInner({
             <Button
               type="button"
               variant="outline"
+              size="icon-sm"
+              onClick={() => setLogsOpen(true)}
+              aria-label="Open execution flow logs"
+              title="Execution flow logs"
+            >
+              <Terminal className="h-4 w-4" />
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
               size="sm"
               onClick={() => setAudioOpen(true)}
               className="gap-1.5 rounded-lg"
@@ -1305,7 +1321,7 @@ function VoiceStudioInner({
         }
       />
 
-      {/* Separate AI Podcast Studio Page (Gemini Speech) */}
+      {/* Separate AI Podcast Studio Page */}
       <PodcastStudioPage
         open={podcastOpen}
         onClose={() => setPodcastOpen(false)}
@@ -1315,6 +1331,9 @@ function VoiceStudioInner({
         elevenLabsApiKey={config.sessionApiKey}
         onEpisodeCreated={onHistoryRefresh}
       />
+
+      {/* Live Execution Flow Logs Viewer */}
+      <LogsPanel open={logsOpen} onClose={() => setLogsOpen(false)} />
     </div>
   );
 }
@@ -1491,6 +1510,24 @@ export default function App() {
 
   const pushEvent = useCallback(
     (type: TelemetryEvent["type"], label: string, detail?: string) => {
+      const flow =
+        type === "device"
+          ? "DEVICE"
+          : sessionModeRef.current === "text"
+          ? "CHAT"
+          : "VOICE";
+      const level =
+        type === "error"
+          ? "error"
+          : type === "interruption"
+          ? "warn"
+          : "info";
+      logClientFlow(
+        level,
+        flow,
+        label,
+        detail ? { detail } : undefined
+      );
       setEvents((prev) => [
         {
           id: createId("evt"),
