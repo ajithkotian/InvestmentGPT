@@ -112,3 +112,65 @@ export interface WorkspaceConfig {
   startMuted: boolean;
   enableInterruptionsCue: boolean;
 }
+
+export interface HistoryMessage {
+  id: string;
+  role: "user" | "agent" | "system";
+  content: string;
+  originalContent?: string;
+  timestamp: string;
+  eventId?: number;
+  interrupted?: boolean;
+  corrected?: boolean;
+  feedback?: "like" | "dislike";
+  systemKind?: "connected" | "disconnected" | "interruption" | "info" | "error";
+}
+
+export type HistorySessionStatus = "active" | "completed" | "error";
+
+export interface HistorySession {
+  id: string;
+  conversationId: string | null;
+  userId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  connectionType: ConnectionProtocol;
+  status: HistorySessionStatus;
+  startedAt: string;
+  endedAt: string | null;
+  durationSecs: number;
+  interruptionCount: number;
+  endReason?: string;
+  messages: HistoryMessage[];
+  updatedAt: string;
+}
+
+export interface HistorySessionSummary {
+  id: string;
+  conversationId: string | null;
+  userId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  connectionType: ConnectionProtocol;
+  status: HistorySessionStatus;
+  startedAt: string;
+  endedAt: string | null;
+  durationSecs: number;
+  interruptionCount: number;
+  endReason?: string;
+  messageCount: number;
+  userMessageCount: number;
+  agentMessageCount: number;
+  preview: string;
+  updatedAt: string;
+}
+
+export interface HistoryUserSummary {
+  userId: string;
+  sessionCount: number;
+  totalMessages: number;
+  totalInterruptions: number;
+  lastActiveAt: string;
+}

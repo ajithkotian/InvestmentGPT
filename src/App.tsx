@@ -16,6 +16,7 @@ import {
   AudioLines,
   Circle,
   Headphones,
+  History,
   MessageSquare,
   Moon,
   Settings2,
@@ -27,6 +28,7 @@ import {
 import { cn, formatDuration } from "@/lib/utils";
 import type {
   AgentDetail,
+  HistoryMessage,
   OrbAgentState,
   TelemetryEvent,
   TranscriptMessage,
@@ -39,6 +41,11 @@ import {
   fetchConversationToken,
   fetchSignedUrl,
 } from "@/lib/elevenlabs-api";
+import {
+  createHistorySessionApi,
+  fetchHistoryUsers,
+  updateHistorySessionApi,
+} from "@/lib/history-api";
 import { useAudioDevices } from "@/hooks/useAudioDevices";
 import { Orb } from "@/components/ui/orb";
 import { BarVisualizer, type VisualizerState } from "@/components/ui/bar-visualizer";
@@ -49,6 +56,7 @@ import { TranscriptPanel } from "@/components/TranscriptPanel";
 import { TurnActivityStrip } from "@/components/TurnActivityStrip";
 import { AudioSettingsPanel } from "@/components/AudioSettingsPanel";
 import { WorkspaceDrawer } from "@/components/WorkspaceDrawer";
+import { HistoryPanel } from "@/components/HistoryPanel";
 
 const STORAGE_KEY = "elevenlabs_voice_studio_prefs_v1";
 
@@ -86,6 +94,24 @@ function createId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function toHistoryMessages(list: TranscriptMessage[]): HistoryMessage[] {
+  return list.map((m) => ({
+    id: m.id,
+    role: m.role,
+    content: m.content,
+    originalContent: m.originalContent,
+    timestamp:
+      m.timestamp instanceof Date
+        ? m.timestamp.toISOString()
+        : new Date(m.timestamp).toISOString(),
+    eventId: m.eventId,
+    interrupted: m.interrupted,
+    corrected: m.corrected,
+    feedback: m.feedback,
+    systemKind: m.systemKind,
+  }));
+}
+
 interface StudioInnerProps {
   config: WorkspaceConfig;
   envKeyConfigured: boolean;
@@ -109,6 +135,14 @@ interface StudioInnerProps {
   sessionError: string | null;
   setSessionError: React.Dispatch<React.SetStateAction<string | null>>;
   resetTelemetry: () => void;
+  historyRefreshSignal: number;
+  historyCount: number;
+  onHistoryCountChange: (count: number) => void;
+  sessionMode: "voice" | "text" | null;
+  setSessionMode: React.Dispatch<React.SetStateAction<"voice" | "text" | null>>;
+  pendingTextQueueRef: React.MutableRefObject<string[]>;
+  sessionStartIndexRef: React.MutableRefObject<number>;
+  messagesRef: React.MutableRefObject<TranscriptMessage[]>;
 }
 
 function VoiceStudioInner({
@@ -134,6 +168,14 @@ function VoiceStudioInner({
   sessionError,
   setSessionError,
   resetTelemetry,
+  historyRefreshSignal,
+  historyCount,
+  onHistoryCountChange,
+  sessionMode,
+  setSessionMode,
+  pendingTextQueueRef,
+  sessionStartIndexRef,
+  messagesRef,
 }: StudioInnerProps) {
   const {
     startSession,
@@ -169,6 +211,7 @@ function VoiceStudioInner({
   );
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [mobileTranscriptOpen, setMobileTranscriptOpen] = useState(false);
   const [isMintingAuth, setIsMintingAuth] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
@@ -225,6 +268,23 @@ function VoiceStudioInner({
     return () => window.clearInterval(timer);
   }, [connected]);
 
+  // Flush any queued text message once a text chat session finishes connecting
+  useEffect(() => {
+    if (!connected || pendingTextQueueRef.current.length === 0) return;
+    const queued = pendingTextQueueRef.current.splice(0);
+    for (const text of queued) {
+      try {
+        sendUserMessage(text);
+        pushEvent("message", "Sent queued chat message");
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Failed to send chat message.";
+        setSessionError(msg);
+        pushEvent("error", "Chat send failed", msg);
+      }
+    }
+  }, [connected, pendingTextQueueRef, pushEvent, sendUserMessage, setSessionError]);
+
   // Keyboard shortcuts: M to mute, Escape to close drawers
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -238,11 +298,17 @@ function VoiceStudioInner({
       if (e.key === "Escape") {
         setWorkspaceOpen(false);
         setAudioOpen(false);
+        setHistoryOpen(false);
         setMobileTranscriptOpen(false);
         return;
       }
 
-      if (!isTyping && (e.key === "m" || e.key === "M") && connected) {
+      if (
+        !isTyping &&
+        (e.key === "m" || e.key === "M") &&
+        connected &&
+        sessionMode !== "text"
+      ) {
         e.preventDefault();
         setMuted(!isMuted);
         pushEvent("device", !isMuted ? "Microphone muted" : "Microphone unmuted");
@@ -250,18 +316,18 @@ function VoiceStudioInner({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [connected, isMuted, pushEvent, setMuted]);
+  }, [connected, isMuted, pushEvent, sessionMode, setMuted]);
 
   const handleVolumeChange = useCallback(
     (nextVol: number) => {
       const clamped = Math.min(1, Math.max(0, nextVol));
       setVolumeState(clamped);
       if (clamped > 0) lastVolumeRef.current = clamped;
-      if (connected) {
+      if (connected && sessionMode !== "text") {
         setVolume({ volume: clamped });
       }
     },
-    [connected, setVolume]
+    [connected, sessionMode, setVolume]
   );
 
   const handleToggleSpeakerMute = useCallback(() => {
@@ -276,7 +342,7 @@ function VoiceStudioInner({
   const handleSelectInput = useCallback(
     async (deviceId: string) => {
       setSelectedInputId(deviceId);
-      if (connected) {
+      if (connected && sessionMode !== "text") {
         try {
           await changeInputDevice({
             inputDeviceId: deviceId === "default" ? undefined : deviceId,
@@ -289,13 +355,13 @@ function VoiceStudioInner({
         }
       }
     },
-    [changeInputDevice, connected, pushEvent, setSessionError]
+    [changeInputDevice, connected, pushEvent, sessionMode, setSessionError]
   );
 
   const handleSelectOutput = useCallback(
     async (deviceId: string) => {
       setSelectedOutputId(deviceId);
-      if (connected) {
+      if (connected && sessionMode !== "text") {
         try {
           await changeOutputDevice({
             outputDeviceId: deviceId === "default" ? undefined : deviceId,
@@ -308,141 +374,197 @@ function VoiceStudioInner({
         }
       }
     },
-    [changeOutputDevice, connected, pushEvent, setSessionError]
+    [changeOutputDevice, connected, pushEvent, sessionMode, setSessionError]
   );
 
-  const handleStartCall = useCallback(async () => {
-    const trimmedAgentId = config.agentId.trim();
-    if (!trimmedAgentId) {
-      setWorkspaceOpen(true);
-      setSessionError("Enter an Agent ID or pick an agent from your workspace.");
-      return;
-    }
-
-    setSessionError(null);
-    resetTelemetry();
-
-    // Parse optional dynamic variables JSON
-    let dynamicVariables:
-      | Record<string, string | number | boolean>
-      | undefined = undefined;
-    if (config.dynamicVariablesJson.trim()) {
-      try {
-        const parsed = JSON.parse(config.dynamicVariablesJson);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          dynamicVariables = parsed as Record<string, string | number | boolean>;
-        }
-      } catch {
-        setSessionError("Dynamic Variables must be valid JSON.");
-        return;
+  const startElevenLabsSession = useCallback(
+    async (mode: "voice" | "text") => {
+      const trimmedAgentId = config.agentId.trim();
+      if (!trimmedAgentId) {
+        setWorkspaceOpen(true);
+        setSessionError(
+          "Enter an Agent ID or pick an agent from your workspace."
+        );
+        return false;
       }
-    }
 
-    // Fill any missing required dynamic variable placeholders from the agent config
-    if (envKeyConfigured || config.sessionApiKey.trim()) {
-      try {
-        const detail =
-          agentDetail?.agent_id === trimmedAgentId
-            ? agentDetail
-            : await fetchAgentDetail(trimmedAgentId, config.sessionApiKey);
-        if (detail.agent_id !== agentDetail?.agent_id) {
-          onSelectAgentDetail(detail);
+      setSessionError(null);
+      resetTelemetry();
+      setSessionMode(mode);
+
+      // Parse optional dynamic variables JSON
+      let dynamicVariables:
+        | Record<string, string | number | boolean>
+        | undefined = undefined;
+      if (config.dynamicVariablesJson.trim()) {
+        try {
+          const parsed = JSON.parse(config.dynamicVariablesJson);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            dynamicVariables = parsed as Record<string, string | number | boolean>;
+          }
+        } catch {
+          setSessionError("Dynamic Variables must be valid JSON.");
+          setSessionMode(null);
+          return false;
         }
-        const placeholders =
-          detail.conversation_config?.agent?.dynamic_variables
-            ?.dynamic_variable_placeholders;
-        if (placeholders && typeof placeholders === "object") {
-          dynamicVariables = {
-            ...placeholders,
-            ...(dynamicVariables ?? {}),
-          };
-        }
-      } catch {
-        // Non-fatal: continue with user-supplied dynamicVariables
       }
-    }
 
-    const hasInput =
-      selectedInputId !== "default" &&
-      audioDevices.inputDevices.some((d) => d.deviceId === selectedInputId);
-    const hasOutput =
-      selectedOutputId !== "default" &&
-      audioDevices.outputDevices.some((d) => d.deviceId === selectedOutputId);
+      // Fill any missing required dynamic variable placeholders from the agent config
+      if (envKeyConfigured || config.sessionApiKey.trim()) {
+        try {
+          const detail =
+            agentDetail?.agent_id === trimmedAgentId
+              ? agentDetail
+              : await fetchAgentDetail(trimmedAgentId, config.sessionApiKey);
+          if (detail.agent_id !== agentDetail?.agent_id) {
+            onSelectAgentDetail(detail);
+          }
+          const placeholders =
+            detail.conversation_config?.agent?.dynamic_variables
+              ?.dynamic_variable_placeholders;
+          if (placeholders && typeof placeholders === "object") {
+            dynamicVariables = {
+              ...placeholders,
+              ...(dynamicVariables ?? {}),
+            };
+          }
+        } catch {
+          // Non-fatal: continue with user-supplied dynamicVariables
+        }
+      }
 
-    const commonOptions = {
-      inputDeviceId: hasInput ? selectedInputId : undefined,
-      outputDeviceId: hasOutput ? selectedOutputId : undefined,
-      userId: config.userId.trim() || undefined,
-      dynamicVariables,
-    };
+      const isTextOnly = mode === "text";
+      const hasInput =
+        !isTextOnly &&
+        selectedInputId !== "default" &&
+        audioDevices.inputDevices.some((d) => d.deviceId === selectedInputId);
+      const hasOutput =
+        !isTextOnly &&
+        selectedOutputId !== "default" &&
+        audioDevices.outputDevices.some((d) => d.deviceId === selectedOutputId);
 
-    try {
-      if (config.authMode === "private") {
-        setIsMintingAuth(true);
-        if (config.connectionType === "webrtc") {
-          pushEvent("status", "Requesting WebRTC conversation token…");
-          const { token } = await fetchConversationToken(
-            trimmedAgentId,
-            config.sessionApiKey
-          );
-          setIsMintingAuth(false);
-          startSession({
-            conversationToken: token,
-            connectionType: "webrtc",
-            ...commonOptions,
-          });
+      const commonOptions = {
+        ...(isTextOnly
+          ? { textOnly: true as const }
+          : {
+              inputDeviceId: hasInput ? selectedInputId : undefined,
+              outputDeviceId: hasOutput ? selectedOutputId : undefined,
+            }),
+        userId: config.userId.trim() || undefined,
+        dynamicVariables,
+      };
+
+      const targetProtocol = isTextOnly ? "websocket" : config.connectionType;
+
+      try {
+        if (config.authMode === "private") {
+          setIsMintingAuth(true);
+          if (targetProtocol === "webrtc") {
+            pushEvent("status", "Requesting WebRTC conversation token…");
+            const { token } = await fetchConversationToken(
+              trimmedAgentId,
+              config.sessionApiKey
+            );
+            setIsMintingAuth(false);
+            startSession({
+              conversationToken: token,
+              connectionType: "webrtc",
+              ...commonOptions,
+            });
+          } else {
+            pushEvent(
+              "status",
+              isTextOnly
+                ? "Starting ElevenLabs text chat…"
+                : "Requesting signed WebSocket URL…"
+            );
+            const { signed_url } = await fetchSignedUrl(
+              trimmedAgentId,
+              config.sessionApiKey
+            );
+            setIsMintingAuth(false);
+            startSession({
+              signedUrl: signed_url,
+              connectionType: "websocket",
+              ...commonOptions,
+            });
+          }
         } else {
-          pushEvent("status", "Requesting signed WebSocket URL…");
-          const { signed_url } = await fetchSignedUrl(
-            trimmedAgentId,
-            config.sessionApiKey
+          pushEvent(
+            "status",
+            isTextOnly
+              ? "Starting ElevenLabs text chat…"
+              : `Connecting (${targetProtocol})…`
           );
-          setIsMintingAuth(false);
           startSession({
-            signedUrl: signed_url,
-            connectionType: "websocket",
+            agentId: trimmedAgentId,
+            connectionType: targetProtocol,
             ...commonOptions,
           });
         }
-      } else {
-        pushEvent("status", `Connecting (${config.connectionType})…`);
-        startSession({
-          agentId: trimmedAgentId,
-          connectionType: config.connectionType,
-          ...commonOptions,
-        });
+        return true;
+      } catch (err) {
+        setIsMintingAuth(false);
+        setSessionMode(null);
+        pendingTextQueueRef.current = [];
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to start conversation session.";
+        setSessionError(msg);
+        pushEvent("error", "Session start failed", msg);
+        return false;
       }
-    } catch (err) {
-      setIsMintingAuth(false);
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Failed to start conversation session.";
-      setSessionError(msg);
-      pushEvent("error", "Session start failed", msg);
-    }
-  }, [
-    agentDetail,
-    audioDevices,
-    config,
-    envKeyConfigured,
-    onSelectAgentDetail,
-    pushEvent,
-    resetTelemetry,
-    selectedInputId,
-    selectedOutputId,
-    setSessionError,
-    startSession,
-  ]);
+    },
+    [
+      agentDetail,
+      audioDevices,
+      config,
+      envKeyConfigured,
+      onSelectAgentDetail,
+      pendingTextQueueRef,
+      pushEvent,
+      resetTelemetry,
+      selectedInputId,
+      selectedOutputId,
+      setSessionError,
+      setSessionMode,
+      startSession,
+    ]
+  );
+
+  const handleStartCall = useCallback(() => {
+    void startElevenLabsSession("voice");
+  }, [startElevenLabsSession]);
 
   const handleEndCall = useCallback(() => {
     setStreamingAgentText("");
+    pendingTextQueueRef.current = [];
     endSession();
-  }, [endSession, setStreamingAgentText]);
+  }, [endSession, pendingTextQueueRef, setStreamingAgentText]);
 
   const handleSendTextMessage = useCallback(
     (text: string) => {
-      sendUserMessage(text);
+      if (connected) {
+        sendUserMessage(text);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: createId("user_txt"),
+            role: "user",
+            content: text,
+            timestamp: new Date(),
+          },
+        ]);
+        pushEvent("message", "Sent text message");
+        return;
+      }
+
+      // Queue the first message and open an ElevenLabs text-only chat session
+      if (pendingTextQueueRef.current.length === 0) {
+        sessionStartIndexRef.current = messagesRef.current.length;
+      }
+      pendingTextQueueRef.current.push(text);
       setMessages((prev) => [
         ...prev,
         {
@@ -452,9 +574,23 @@ function VoiceStudioInner({
           timestamp: new Date(),
         },
       ]);
-      pushEvent("message", "Sent text message");
+      pushEvent("message", "Queued chat message");
+
+      if (!connecting) {
+        void startElevenLabsSession("text");
+      }
     },
-    [pushEvent, sendUserMessage, setMessages]
+    [
+      connected,
+      connecting,
+      messagesRef,
+      pendingTextQueueRef,
+      pushEvent,
+      sendUserMessage,
+      sessionStartIndexRef,
+      setMessages,
+      startElevenLabsSession,
+    ]
   );
 
   const handleFeedback = useCallback(
@@ -515,24 +651,29 @@ function VoiceStudioInner({
       : "disconnected";
 
   const orbColors = useMemo<[string, string]>(() => {
-    if (turnPhase === "interrupted") return ["#FDBA74", "#F97316"];
-    if (turnPhase === "agent-speaking") return ["#93C5FD", "#6366F1"];
-    if (turnPhase === "user-speaking") return ["#6EE7B7", "#38BDF8"];
-    if (turnPhase === "listening") return ["#BAE6FD", "#34D399"];
+    if (turnPhase === "interrupted") return ["#FDBA74", "#EA580C"];
+    if (turnPhase === "agent-speaking") return ["#2DD4BF", "#6366F1"];
+    if (turnPhase === "user-speaking") return ["#5EEAD4", "#7C3AED"];
+    if (turnPhase === "listening") return ["#2DD4BF", "#6D28D9"];
     if (turnPhase === "connecting" || turnPhase === "thinking")
-      return ["#C7D2FE", "#818CF8"];
-    return theme === "dark" ? ["#CADCFC", "#64748B"] : ["#93C5FD", "#94A3B8"];
-  }, [theme, turnPhase]);
+      return ["#38BDF8", "#7C3AED"];
+    // Prism Veil — Oil Slick Reverie preset palette
+    return ["#2DD4BF", "#7C3AED"];
+  }, [turnPhase]);
 
   const statusHeadline =
     turnPhase === "connecting"
-      ? "Connecting to your voice agent…"
+      ? sessionMode === "text"
+        ? "Connecting to ElevenLabs chat…"
+        : "Connecting to your voice agent…"
       : turnPhase === "interrupted"
       ? "Interrupted — listening to you"
       : turnPhase === "agent-speaking"
       ? `${config.agentName || "Agent"} is speaking`
       : turnPhase === "user-speaking"
       ? "Hearing you…"
+      : sessionMode === "text" && connected
+      ? `Chatting with ${config.agentName || "Agent"}`
       : turnPhase === "listening"
       ? isMuted
         ? "Microphone muted"
@@ -664,6 +805,23 @@ function VoiceStudioInner({
                 Bars
               </button>
             </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setHistoryOpen(true)}
+              className="gap-1.5 rounded-lg"
+              title="View saved conversation history"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">History</span>
+              {historyCount > 0 && (
+                <span className="rounded-full bg-muted px-1.5 py-[1px] font-mono text-[10px] text-muted-foreground tabular-nums">
+                  {historyCount}
+                </span>
+              )}
+            </Button>
 
             <Button
               type="button"
@@ -848,14 +1006,37 @@ function VoiceStudioInner({
                     !connected && "cursor-pointer hover:scale-[1.03] active:scale-[0.99]"
                   )}
                 >
-                  <div className="h-full w-full overflow-hidden rounded-full shadow-[inset_0_2px_18px_rgba(255,255,255,0.08)]">
+                  <div className="h-full w-full rounded-full">
                     <Orb
                       colors={orbColors}
                       seed={42}
                       agentState={orbState}
                       interrupted={interruptedFlash}
-                      getInputVolume={connected ? getInputVolume : undefined}
-                      getOutputVolume={connected ? getOutputVolume : undefined}
+                      vadScore={
+                        connected && sessionMode !== "text" ? vadScore : 0
+                      }
+                      isMuted={isMuted}
+                      isTextOnly={connected && sessionMode === "text"}
+                      getInputVolume={
+                        connected && sessionMode !== "text"
+                          ? getInputVolume
+                          : undefined
+                      }
+                      getOutputVolume={
+                        connected && sessionMode !== "text"
+                          ? getOutputVolume
+                          : undefined
+                      }
+                      getInputByteFrequencyData={
+                        connected && sessionMode !== "text"
+                          ? getInputByteFrequencyData
+                          : undefined
+                      }
+                      getOutputByteFrequencyData={
+                        connected && sessionMode !== "text"
+                          ? getOutputByteFrequencyData
+                          : undefined
+                      }
                     />
                   </div>
                 </button>
@@ -948,6 +1129,8 @@ function VoiceStudioInner({
             <ConversationBar
               connected={connected}
               connecting={connecting}
+              sessionMode={sessionMode}
+              agentName={agentDisplayName}
               isMuted={isMuted}
               isSpeaking={isSpeaking}
               isListening={isListening}
@@ -1065,6 +1248,16 @@ function VoiceStudioInner({
         onRefreshDevices={audioDevices.refreshDevices}
         connected={connected}
       />
+
+      {/* Separate Conversation History View */}
+      <HistoryPanel
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        activeUserId={config.userId}
+        onChangeActiveUserId={(userId) => onUpdateConfig({ userId })}
+        refreshSignal={historyRefreshSignal}
+        onSessionCountChange={onHistoryCountChange}
+      />
     </div>
   );
 }
@@ -1124,9 +1317,71 @@ export default function App() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [events, setEvents] = useState<TelemetryEvent[]>([]);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [historyRefreshSignal, setHistoryRefreshSignal] = useState(0);
+  const [historyCount, setHistoryCount] = useState(0);
+  const [sessionMode, setSessionMode] = useState<"voice" | "text" | null>(null);
 
   const interruptTimerRef = useRef<number | null>(null);
   const streamBufferRef = useRef("");
+  const pendingTextQueueRef = useRef<string[]>([]);
+  const sessionModeRef = useRef<"voice" | "text" | null>(null);
+  sessionModeRef.current = sessionMode;
+
+  // Local history database session tracking refs
+  const messagesRef = useRef<TranscriptMessage[]>([]);
+  const interruptionCountRef = useRef(0);
+  const configRef = useRef<WorkspaceConfig>(config);
+  const activeHistorySessionIdRef = useRef<string | null>(null);
+  const historyCreatingRef = useRef<Promise<string | null> | null>(null);
+  const sessionStartedAtRef = useRef<string | null>(null);
+  const sessionStartIndexRef = useRef(0);
+
+  messagesRef.current = messages;
+  interruptionCountRef.current = interruptionCount;
+  configRef.current = config;
+
+  // Load initial saved session count from local DB
+  useEffect(() => {
+    fetchHistoryUsers()
+      .then((users) => {
+        const total = users.reduce((sum, u) => sum + u.sessionCount, 0);
+        setHistoryCount(total);
+      })
+      .catch(() => {
+        // Ignore if running without local history middleware
+      });
+  }, [historyRefreshSignal]);
+
+  // Persist updates to the active DB session whenever messages or interruptions change
+  useEffect(() => {
+    const sessionId = activeHistorySessionIdRef.current;
+    if (!sessionId) return;
+
+    const timer = window.setTimeout(() => {
+      const all = messagesRef.current;
+      const startIdx =
+        sessionStartIndexRef.current <= all.length
+          ? sessionStartIndexRef.current
+          : 0;
+      const sessionMessages = toHistoryMessages(all.slice(startIdx));
+      const startedMs = sessionStartedAtRef.current
+        ? new Date(sessionStartedAtRef.current).getTime()
+        : Date.now();
+      const durationSecs = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
+
+      updateHistorySessionApi(sessionId, {
+        conversationId,
+        userId: configRef.current.userId.trim() || "default",
+        durationSecs,
+        interruptionCount: interruptionCountRef.current,
+        messages: sessionMessages,
+      }).catch(() => {
+        // Keep live conversation unaffected if local DB write fails
+      });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [messages, interruptionCount, conversationId]);
 
   // Sync dark/light class onto <html>
   useEffect(() => {
@@ -1211,17 +1466,51 @@ export default function App() {
     ({ conversationId: id }: { conversationId: string }) => {
       setConversationId(id);
       setSessionError(null);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createId("sys_conn"),
-          role: "system",
-          systemKind: "connected",
-          content: "Connected — live voice session started",
-          timestamp: new Date(),
-        },
+      const startedAt = new Date().toISOString();
+      sessionStartedAtRef.current = startedAt;
+      // Preserve optimistic first queued text message inside the saved session
+      if (pendingTextQueueRef.current.length === 0) {
+        sessionStartIndexRef.current = messagesRef.current.length;
+      }
+
+      const isTextMode = sessionModeRef.current === "text";
+      const connMessage: TranscriptMessage = {
+        id: createId("sys_conn"),
+        role: "system",
+        systemKind: "connected",
+        content: isTextMode
+          ? "Connected — live ElevenLabs text chat started"
+          : "Connected — live voice session started",
+        timestamp: new Date(),
+      };
+      setMessages((prev) => [...prev, connMessage]);
+      pushEvent("status", isTextMode ? "Text chat connected" : "Connected", id);
+
+      const currentConfig = configRef.current;
+      const startIdx =
+        sessionStartIndexRef.current <= messagesRef.current.length
+          ? sessionStartIndexRef.current
+          : 0;
+      const initialMessages = toHistoryMessages([
+        ...messagesRef.current.slice(startIdx),
+        connMessage,
       ]);
-      pushEvent("status", "Connected", id);
+      const createPromise = createHistorySessionApi({
+        conversationId: id,
+        userId: currentConfig.userId.trim() || "default",
+        agentId: currentConfig.agentId.trim(),
+        agentName: currentConfig.agentName.trim() || "Voice Agent",
+        connectionType: isTextMode ? "websocket" : currentConfig.connectionType,
+        startedAt,
+        messages: initialMessages,
+      })
+        .then((session) => {
+          activeHistorySessionIdRef.current = session.id;
+          setHistoryRefreshSignal((n) => n + 1);
+          return session.id;
+        })
+        .catch(() => null);
+      historyCreatingRef.current = createPromise;
     },
     [pushEvent]
   );
@@ -1244,16 +1533,63 @@ export default function App() {
             }`
           : "Call ended";
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createId("sys_disc"),
-          role: "system",
-          systemKind: details.reason === "error" ? "error" : "disconnected",
-          content: detailText,
-          timestamp: new Date(),
-        },
+      const discMessage: TranscriptMessage = {
+        id: createId("sys_disc"),
+        role: "system",
+        systemKind: details.reason === "error" ? "error" : "disconnected",
+        content: detailText,
+        timestamp: new Date(),
+      };
+
+      const startIdx =
+        sessionStartIndexRef.current <= messagesRef.current.length
+          ? sessionStartIndexRef.current
+          : 0;
+      const finalMessages = toHistoryMessages([
+        ...messagesRef.current.slice(startIdx),
+        discMessage,
       ]);
+      const finalInterruptions = interruptionCountRef.current;
+      const startedAt = sessionStartedAtRef.current;
+      const endedAt = new Date().toISOString();
+      const durationSecs = startedAt
+        ? Math.max(
+            0,
+            Math.round((new Date(endedAt).getTime() - new Date(startedAt).getTime()) / 1000)
+          )
+        : 0;
+      const pendingCreate = historyCreatingRef.current;
+      const existingId = activeHistorySessionIdRef.current;
+      const currentUserId = configRef.current.userId.trim() || "default";
+
+      activeHistorySessionIdRef.current = null;
+      historyCreatingRef.current = null;
+      sessionStartedAtRef.current = null;
+      pendingTextQueueRef.current = [];
+      setSessionMode(null);
+
+      const finalize = (sessionId: string | null) => {
+        if (!sessionId) return;
+        updateHistorySessionApi(sessionId, {
+          userId: currentUserId,
+          status: details.reason === "error" ? "error" : "completed",
+          endedAt,
+          durationSecs,
+          interruptionCount: finalInterruptions,
+          endReason: detailText,
+          messages: finalMessages,
+        })
+          .then(() => setHistoryRefreshSignal((n) => n + 1))
+          .catch(() => {});
+      };
+
+      if (existingId) {
+        finalize(existingId);
+      } else if (pendingCreate) {
+        pendingCreate.then(finalize);
+      }
+
+      setMessages((prev) => [...prev, discMessage]);
       pushEvent(
         details.reason === "error" ? "error" : "status",
         detailText
@@ -1486,6 +1822,14 @@ export default function App() {
         sessionError={sessionError}
         setSessionError={setSessionError}
         resetTelemetry={resetTelemetry}
+        historyRefreshSignal={historyRefreshSignal}
+        historyCount={historyCount}
+        onHistoryCountChange={setHistoryCount}
+        sessionMode={sessionMode}
+        setSessionMode={setSessionMode}
+        pendingTextQueueRef={pendingTextQueueRef}
+        sessionStartIndexRef={sessionStartIndexRef}
+        messagesRef={messagesRef}
       />
     </ConversationProvider>
   );

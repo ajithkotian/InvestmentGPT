@@ -18,6 +18,8 @@ import { Button } from "@/components/ui/button";
 export interface ConversationBarProps {
   connected: boolean;
   connecting: boolean;
+  sessionMode?: "voice" | "text" | null;
+  agentName?: string;
   isMuted: boolean;
   isSpeaking: boolean;
   isListening: boolean;
@@ -37,6 +39,8 @@ export interface ConversationBarProps {
 export function ConversationBar({
   connected,
   connecting,
+  sessionMode = null,
+  agentName,
   isMuted,
   isSpeaking,
   isListening,
@@ -55,6 +59,7 @@ export function ConversationBar({
   const [textOpen, setTextOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const isTextOnly = connected && sessionMode === "text";
 
   const handleToggleText = () => {
     setTextOpen((prev) => {
@@ -69,9 +74,10 @@ export function ConversationBar({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
-    if (!trimmed || !connected) return;
+    if (!trimmed || (!connected && !canStart)) return;
     onSendMessage(trimmed);
     setDraft("");
+    inputRef.current?.focus();
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -83,7 +89,7 @@ export function ConversationBar({
 
   const activeWaveformColor = isSpeaking
     ? "#38bdf8"
-    : isMuted
+    : isMuted || isTextOnly
     ? "#71717a"
     : "#34d399";
 
@@ -94,7 +100,7 @@ export function ConversationBar({
         className
       )}
     >
-      {/* Expandable text message composer (calls sendUserActivity while typing) */}
+      {/* Expandable text message composer (auto-starts ElevenLabs text chat if disconnected) */}
       {textOpen && (
         <form
           onSubmit={handleSubmit}
@@ -105,22 +111,30 @@ export function ConversationBar({
             type="text"
             value={draft}
             onChange={handleInputChange}
-            disabled={!connected}
+            disabled={!connected && !canStart}
             placeholder={
-              connected
+              !connected && !canStart
+                ? "Configure an Agent ID in Workspace to start chatting…"
+                : isTextOnly
+                ? `Message ${agentName || "your agent"}…`
+                : connected
                 ? "Type a message (agent waits while you type)…"
-                : "Start the conversation to send text messages…"
+                : `Message ${agentName || "your agent"} (starts ElevenLabs text chat)…`
             }
             className="h-9 flex-1 bg-transparent px-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
           />
           <Button
             type="submit"
             size="sm"
-            disabled={!connected || !draft.trim()}
+            disabled={!draft.trim() || (!connected && !canStart)}
             className="rounded-xl"
           >
-            <Send className="h-3.5 w-3.5" />
-            <span>Send</span>
+            {connecting && !connected ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+            <span>{connecting && !connected ? "Sending…" : "Send"}</span>
           </Button>
           <Button
             type="button"
@@ -166,33 +180,45 @@ export function ConversationBar({
             className="h-11 shrink-0 rounded-xl px-5 font-medium"
           >
             <PhoneOff className="h-4 w-4" />
-            <span>End</span>
+            <span>{isTextOnly ? "End chat" : "End"}</span>
           </Button>
         )}
 
         {/* Inline live waveform */}
         <div className="flex h-11 min-w-0 flex-1 items-center rounded-xl border border-border/60 bg-background/50 px-3">
-          <LiveWaveform
-            active={connected && (isSpeaking || (!isMuted && isListening))}
-            processing={connecting}
-            mode="scrolling"
-            height={30}
-            barWidth={2.5}
-            barGap={2}
-            barColor={activeWaveformColor}
-            getVolume={isSpeaking ? getOutputVolume : getInputVolume}
-            fadeEdges
-          />
+          {isTextOnly ? (
+            <span className="w-full text-center text-xs font-medium text-muted-foreground">
+              ElevenLabs text chat active
+            </span>
+          ) : (
+            <LiveWaveform
+              active={connected && (isSpeaking || (!isMuted && isListening))}
+              processing={connecting}
+              mode="scrolling"
+              height={30}
+              barWidth={2.5}
+              barGap={2}
+              barColor={activeWaveformColor}
+              getVolume={isSpeaking ? getOutputVolume : getInputVolume}
+              fadeEdges
+            />
+          )}
         </div>
 
         {/* Mic mute toggle */}
         <Button
           type="button"
-          variant={isMuted && connected ? "destructive" : "outline"}
+          variant={isMuted && connected && !isTextOnly ? "destructive" : "outline"}
           size="icon"
           onClick={onToggleMute}
-          disabled={!connected}
-          title={isMuted ? "Unmute microphone (M)" : "Mute microphone (M)"}
+          disabled={!connected || isTextOnly}
+          title={
+            isTextOnly
+              ? "Microphone unused in text chat mode"
+              : isMuted
+              ? "Unmute microphone (M)"
+              : "Mute microphone (M)"
+          }
           aria-label={isMuted ? "Unmute microphone" : "Mute microphone"}
           className="h-11 w-11 shrink-0 rounded-xl"
         >

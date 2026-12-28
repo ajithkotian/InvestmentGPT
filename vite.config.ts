@@ -3,6 +3,16 @@ import react from "@vitejs/plugin-react";
 import path from "path";
 import https from "https";
 import type { IncomingMessage, ServerResponse } from "http";
+import {
+  clearHistorySessions,
+  createHistorySession,
+  deleteHistorySession,
+  getHistorySession,
+  getHistorySessionsFull,
+  listHistorySessions,
+  listHistoryUsers,
+  updateHistorySession,
+} from "./server/history-db";
 
 function proxyElevenLabs(
   apiPath: string,
@@ -50,6 +60,34 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown) {
   res.end(JSON.stringify(payload));
 }
 
+function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = 5 * 1024 * 1024
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy(new Error("Request body too large"));
+        reject(new Error("Request body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const text = Buffer.concat(chunks).toString("utf8").trim();
+        resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {});
+      } catch {
+        reject(new Error("Invalid JSON request body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
 function createApiMiddleware(env: Record<string, string>) {
   return async (
     req: IncomingMessage,
@@ -86,6 +124,141 @@ function createApiMiddleware(env: Record<string, string>) {
         defaultDynamicVariables:
           env.VITE_ELEVENLABS_DYNAMIC_VARIABLES?.trim() || null,
       });
+    }
+
+    // Local conversation history database routes (available without an API key)
+    if (url.pathname.startsWith("/api/history/")) {
+      try {
+        if (url.pathname === "/api/history/users" && req.method === "GET") {
+          return sendJson(res, 200, { users: listHistoryUsers() });
+        }
+
+        if (url.pathname === "/api/history/export" && req.method === "GET") {
+          const userId = url.searchParams.get("userId");
+          return sendJson(res, 200, {
+            exportedAt: new Date().toISOString(),
+            userId: userId || "__all__",
+            sessions: getHistorySessionsFull(userId),
+          });
+        }
+
+        if (url.pathname === "/api/history/sessions") {
+          if (req.method === "GET") {
+            const userId = url.searchParams.get("userId");
+            const search = url.searchParams.get("search");
+            return sendJson(res, 200, {
+              sessions: listHistorySessions({ userId, search }),
+            });
+          }
+
+          if (req.method === "POST") {
+            const body = await readJsonBody(req);
+            const session = createHistorySession({
+              conversationId:
+                typeof body.conversationId === "string"
+                  ? body.conversationId
+                  : null,
+              userId: typeof body.userId === "string" ? body.userId : null,
+              agentId: typeof body.agentId === "string" ? body.agentId : "",
+              agentName:
+                typeof body.agentName === "string" ? body.agentName : undefined,
+              title: typeof body.title === "string" ? body.title : undefined,
+              connectionType:
+                body.connectionType === "websocket" ? "websocket" : "webrtc",
+              startedAt:
+                typeof body.startedAt === "string" ? body.startedAt : undefined,
+              messages: body.messages,
+            });
+            return sendJson(res, 201, { session });
+          }
+
+          if (req.method === "DELETE") {
+            const userId = url.searchParams.get("userId");
+            const removed = clearHistorySessions(userId);
+            return sendJson(res, 200, { ok: true, removed });
+          }
+        }
+
+        if (url.pathname.startsWith("/api/history/sessions/")) {
+          const sessionId = decodeURIComponent(
+            url.pathname.slice("/api/history/sessions/".length).trim()
+          );
+          if (!sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+            return sendJson(res, 400, { error: "Invalid session ID" });
+          }
+
+          if (req.method === "GET") {
+            const session = getHistorySession(sessionId);
+            if (!session) {
+              return sendJson(res, 404, { error: "Session not found" });
+            }
+            return sendJson(res, 200, { session });
+          }
+
+          if (req.method === "PATCH") {
+            const body = await readJsonBody(req);
+            const status =
+              body.status === "active" ||
+              body.status === "completed" ||
+              body.status === "error"
+                ? body.status
+                : undefined;
+            const session = updateHistorySession(sessionId, {
+              conversationId:
+                typeof body.conversationId === "string"
+                  ? body.conversationId
+                  : body.conversationId === null
+                  ? null
+                  : undefined,
+              userId:
+                typeof body.userId === "string" ? body.userId : undefined,
+              title: typeof body.title === "string" ? body.title : undefined,
+              status,
+              endedAt:
+                typeof body.endedAt === "string"
+                  ? body.endedAt
+                  : body.endedAt === null
+                  ? null
+                  : undefined,
+              durationSecs:
+                typeof body.durationSecs === "number"
+                  ? body.durationSecs
+                  : undefined,
+              interruptionCount:
+                typeof body.interruptionCount === "number"
+                  ? body.interruptionCount
+                  : undefined,
+              endReason:
+                typeof body.endReason === "string" ? body.endReason : undefined,
+              messages: body.messages,
+            });
+            if (!session) {
+              return sendJson(res, 404, { error: "Session not found" });
+            }
+            return sendJson(res, 200, { session });
+          }
+
+          if (req.method === "DELETE") {
+            const deleted = deleteHistorySession(sessionId);
+            if (!deleted) {
+              return sendJson(res, 404, { error: "Session not found" });
+            }
+            return sendJson(res, 200, { ok: true });
+          }
+        }
+
+        return sendJson(res, 404, { error: "History API route not found" });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "History database error";
+        const status =
+          message === "Invalid JSON request body"
+            ? 400
+            : message === "Request body too large"
+            ? 413
+            : 500;
+        return sendJson(res, status, { error: message });
+      }
     }
 
     if (!apiKey) {

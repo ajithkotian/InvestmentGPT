@@ -13,6 +13,12 @@ dist-ssr
 .env.local
 .env.*.local
 
+# Local database
+data/
+
+# TypeScript build cache
+*.tsbuildinfo
+
 # Editor / OS
 .vscode/*
 !.vscode/extensions.json
