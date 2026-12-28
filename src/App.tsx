@@ -14,11 +14,13 @@ import type {
 import {
   AlertCircle,
   AudioLines,
+  BookOpen,
   Circle,
   Headphones,
   History,
   MessageSquare,
   Moon,
+  Podcast,
   Settings2,
   Sparkles,
   Sun,
@@ -57,6 +59,8 @@ import { TurnActivityStrip } from "@/components/TurnActivityStrip";
 import { AudioSettingsPanel } from "@/components/AudioSettingsPanel";
 import { WorkspaceDrawer } from "@/components/WorkspaceDrawer";
 import { HistoryPanel } from "@/components/HistoryPanel";
+import { KnowledgeBasePage } from "@/components/KnowledgeBasePage";
+import { PodcastStudioPage } from "@/components/PodcastStudioPage";
 
 const STORAGE_KEY = "elevenlabs_voice_studio_prefs_v1";
 
@@ -138,6 +142,7 @@ interface StudioInnerProps {
   historyRefreshSignal: number;
   historyCount: number;
   onHistoryCountChange: (count: number) => void;
+  onHistoryRefresh: () => void;
   sessionMode: "voice" | "text" | null;
   setSessionMode: React.Dispatch<React.SetStateAction<"voice" | "text" | null>>;
   pendingTextQueueRef: React.MutableRefObject<string[]>;
@@ -171,6 +176,7 @@ function VoiceStudioInner({
   historyRefreshSignal,
   historyCount,
   onHistoryCountChange,
+  onHistoryRefresh,
   sessionMode,
   setSessionMode,
   pendingTextQueueRef,
@@ -212,6 +218,8 @@ function VoiceStudioInner({
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [kbOpen, setKbOpen] = useState(false);
+  const [podcastOpen, setPodcastOpen] = useState(false);
   const [mobileTranscriptOpen, setMobileTranscriptOpen] = useState(false);
   const [isMintingAuth, setIsMintingAuth] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
@@ -299,6 +307,8 @@ function VoiceStudioInner({
         setWorkspaceOpen(false);
         setAudioOpen(false);
         setHistoryOpen(false);
+        setKbOpen(false);
+        setPodcastOpen(false);
         setMobileTranscriptOpen(false);
         return;
       }
@@ -475,7 +485,7 @@ function VoiceStudioInner({
             pushEvent(
               "status",
               isTextOnly
-                ? "Starting ElevenLabs text chat…"
+                ? "Starting text chat…"
                 : "Requesting signed WebSocket URL…"
             );
             const { signed_url } = await fetchSignedUrl(
@@ -493,7 +503,7 @@ function VoiceStudioInner({
           pushEvent(
             "status",
             isTextOnly
-              ? "Starting ElevenLabs text chat…"
+              ? "Starting text chat…"
               : `Connecting (${targetProtocol})…`
           );
           startSession({
@@ -664,7 +674,7 @@ function VoiceStudioInner({
   const statusHeadline =
     turnPhase === "connecting"
       ? sessionMode === "text"
-        ? "Connecting to ElevenLabs chat…"
+        ? "Connecting to chat…"
         : "Connecting to your voice agent…"
       : turnPhase === "interrupted"
       ? "Interrupted — listening to you"
@@ -805,6 +815,30 @@ function VoiceStudioInner({
                 Bars
               </button>
             </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPodcastOpen(true)}
+              className="gap-1.5 rounded-lg"
+              title="Generate 2-minute AI podcast dialogue from your knowledge base"
+            >
+              <Podcast className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Podcast</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setKbOpen(true)}
+              className="gap-1.5 rounded-lg"
+              title="Manage UBS Insights, upload local docs & Knowledge Base"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Knowledge</span>
+            </Button>
 
             <Button
               type="button"
@@ -1107,7 +1141,7 @@ function VoiceStudioInner({
                   className="mt-3 rounded-full border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>Connect ElevenLabs Workspace</span>
+                  <span>Connect Workspace</span>
                 </Button>
               )}
             </div>
@@ -1257,6 +1291,29 @@ function VoiceStudioInner({
         onChangeActiveUserId={(userId) => onUpdateConfig({ userId })}
         refreshSignal={historyRefreshSignal}
         onSessionCountChange={onHistoryCountChange}
+      />
+
+      {/* Separate Knowledge Base & UBS Insights Page */}
+      <KnowledgeBasePage
+        open={kbOpen}
+        onClose={() => setKbOpen(false)}
+        agentId={config.agentId}
+        agentName={agentDisplayName}
+        sessionApiKey={config.sessionApiKey}
+        hasApiAccess={
+          envKeyConfigured || config.sessionApiKey.trim().length > 0
+        }
+      />
+
+      {/* Separate AI Podcast Studio Page (Gemini Speech) */}
+      <PodcastStudioPage
+        open={podcastOpen}
+        onClose={() => setPodcastOpen(false)}
+        agentId={config.agentId}
+        agentName={agentDisplayName}
+        activeUserId={config.userId}
+        elevenLabsApiKey={config.sessionApiKey}
+        onEpisodeCreated={onHistoryRefresh}
       />
     </div>
   );
@@ -1479,7 +1536,7 @@ export default function App() {
         role: "system",
         systemKind: "connected",
         content: isTextMode
-          ? "Connected — live ElevenLabs text chat started"
+          ? "Connected — live text chat started"
           : "Connected — live voice session started",
         timestamp: new Date(),
       };
@@ -1825,6 +1882,7 @@ export default function App() {
         historyRefreshSignal={historyRefreshSignal}
         historyCount={historyCount}
         onHistoryCountChange={setHistoryCount}
+        onHistoryRefresh={() => setHistoryRefreshSignal((n) => n + 1)}
         sessionMode={sessionMode}
         setSessionMode={setSessionMode}
         pendingTextQueueRef={pendingTextQueueRef}

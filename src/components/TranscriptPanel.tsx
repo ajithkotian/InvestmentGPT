@@ -181,7 +181,7 @@ export function TranscriptPanel({
                 Ready for live conversation
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Connect to your ElevenLabs agent and speak naturally using your
+                Connect to your voice assistant and speak naturally using your
                 speakers or headphones. You can interrupt the agent mid-sentence
                 at any time.
               </p>

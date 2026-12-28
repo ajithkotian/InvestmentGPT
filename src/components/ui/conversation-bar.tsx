@@ -119,7 +119,7 @@ export function ConversationBar({
                 ? `Message ${agentName || "your agent"}…`
                 : connected
                 ? "Type a message (agent waits while you type)…"
-                : `Message ${agentName || "your agent"} (starts ElevenLabs text chat)…`
+                : `Message ${agentName || "your agent"} (starts text chat)…`
             }
             className="h-9 flex-1 bg-transparent px-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
           />
@@ -188,7 +188,7 @@ export function ConversationBar({
         <div className="flex h-11 min-w-0 flex-1 items-center rounded-xl border border-border/60 bg-background/50 px-3">
           {isTextOnly ? (
             <span className="w-full text-center text-xs font-medium text-muted-foreground">
-              ElevenLabs text chat active
+              Text chat active
             </span>
           ) : (
             <LiveWaveform

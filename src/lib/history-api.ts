@@ -30,10 +30,12 @@ export async function fetchHistoryUsers(): Promise<HistoryUserSummary[]> {
 export async function fetchHistorySessions(options?: {
   userId?: string;
   search?: string;
+  kind?: "all" | "conversation" | "podcast";
 }): Promise<HistorySessionSummary[]> {
   const params = new URLSearchParams();
   if (options?.userId) params.set("userId", options.userId);
   if (options?.search?.trim()) params.set("search", options.search.trim());
+  if (options?.kind && options.kind !== "all") params.set("kind", options.kind);
   const qs = params.toString();
   const res = await fetch(`/api/history/sessions${qs ? `?${qs}` : ""}`);
   const data = await parseJsonOrThrow<{ sessions: HistorySessionSummary[] }>(

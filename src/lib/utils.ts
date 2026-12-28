@@ -14,8 +14,12 @@ export function formatTimestamp(date: Date): string {
 }
 
 export function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const totalSeconds = Math.max(
+    0,
+    Math.floor(Number.isFinite(seconds) ? seconds : 0)
+  );
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 

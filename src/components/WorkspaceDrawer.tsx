@@ -111,7 +111,7 @@ export function WorkspaceDrawer({
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-border px-5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-sky-400" />
-            <h2 className="text-sm font-semibold">ElevenLabs Workspace</h2>
+            <h2 className="text-sm font-semibold">Workspace Settings</h2>
           </div>
           <Button
             type="button"
@@ -252,8 +252,8 @@ export function WorkspaceDrawer({
               Required to browse workspace agents or connect to private agents.
               Never bundled into frontend builds — routed strictly through your
               local Vite <code className="font-mono">/api/*</code> middleware.
-              Or set <code className="font-mono">ELEVENLABS_API_KEY</code> in{" "}
-              <code className="font-mono">.env.local</code>.
+              Or configure your workspace key in your local{" "}
+              <code className="font-mono">.env.local</code> file.
             </p>
           </div>
 
@@ -289,7 +289,7 @@ export function WorkspaceDrawer({
                 {loadingAgents && agents.length === 0 ? (
                   <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Loading agents from ElevenLabs…
+                    Loading workspace agents…
                   </div>
                 ) : agents.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border py-6 text-center text-xs text-muted-foreground">

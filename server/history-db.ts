@@ -6,6 +6,7 @@ export interface HistoryMessageRecord {
   id: string;
   role: "user" | "agent" | "system";
   content: string;
+  speakerName?: string;
   originalContent?: string;
   timestamp: string;
   eventId?: number;
@@ -16,9 +17,27 @@ export interface HistoryMessageRecord {
 }
 
 export type HistorySessionStatus = "active" | "completed" | "error";
+export type HistorySessionKind = "conversation" | "podcast";
+
+export interface HistoryPodcastMeta {
+  host1Name: string;
+  host1Voice: string;
+  host2Name: string;
+  host2Voice: string;
+  style: string;
+  tone: string;
+  topic: string;
+  sourceNames: string[];
+  scriptModel: string;
+  ttsModel: string;
+  audioBytes: number;
+}
 
 export interface HistorySessionRecord {
   id: string;
+  kind?: HistorySessionKind;
+  podcastEpisodeId?: string | null;
+  podcastMeta?: HistoryPodcastMeta | null;
   conversationId: string | null;
   userId: string;
   agentId: string;
@@ -37,6 +56,9 @@ export interface HistorySessionRecord {
 
 export interface HistorySessionSummaryRecord {
   id: string;
+  kind: HistorySessionKind;
+  podcastEpisodeId?: string | null;
+  podcastMeta?: HistoryPodcastMeta | null;
   conversationId: string | null;
   userId: string;
   agentId: string;
@@ -102,12 +124,20 @@ function deriveTitle(
   return `${agentName || "Voice Agent"} session`;
 }
 
-function derivePreview(messages: HistoryMessageRecord[]): string {
+function derivePreview(
+  messages: HistoryMessageRecord[],
+  kind?: HistorySessionKind
+): string {
   const lastContent = [...messages]
     .reverse()
     .find((m) => m.role !== "system" && m.content.trim().length > 0);
   if (!lastContent) return "No spoken turns recorded";
-  const prefix = lastContent.role === "user" ? "You: " : "Agent: ";
+  const prefix =
+    kind === "podcast" && lastContent.speakerName
+      ? `${lastContent.speakerName}: `
+      : lastContent.role === "user"
+      ? "You: "
+      : "Agent: ";
   const clean = lastContent.content.replace(/\s+/g, " ").trim();
   const text = `${prefix}${clean}`;
   return text.length > 100 ? `${text.slice(0, 97)}…` : text;
@@ -136,6 +166,9 @@ function sanitizeMessages(raw: unknown): HistoryMessageRecord[] {
           ? obj.timestamp
           : new Date().toISOString(),
     };
+    if (typeof obj.speakerName === "string" && obj.speakerName.trim()) {
+      record.speakerName = obj.speakerName.trim();
+    }
     if (typeof obj.originalContent === "string") {
       record.originalContent = obj.originalContent;
     }
@@ -202,10 +235,15 @@ function writeDb(db: HistoryDatabase): void {
 }
 
 function toSummary(session: HistorySessionRecord): HistorySessionSummaryRecord {
+  const kind: HistorySessionKind =
+    session.kind === "podcast" ? "podcast" : "conversation";
   const userMessageCount = session.messages.filter((m) => m.role === "user").length;
   const agentMessageCount = session.messages.filter((m) => m.role === "agent").length;
   return {
     id: session.id,
+    kind,
+    podcastEpisodeId: session.podcastEpisodeId ?? null,
+    podcastMeta: session.podcastMeta ?? null,
     conversationId: session.conversationId,
     userId: session.userId,
     agentId: session.agentId,
@@ -221,7 +259,7 @@ function toSummary(session: HistorySessionRecord): HistorySessionSummaryRecord {
     messageCount: userMessageCount + agentMessageCount,
     userMessageCount,
     agentMessageCount,
-    preview: derivePreview(session.messages),
+    preview: derivePreview(session.messages, kind),
     updatedAt: session.updatedAt,
   };
 }
@@ -259,22 +297,31 @@ export function listHistoryUsers(): HistoryUserSummaryRecord[] {
 export function listHistorySessions(options?: {
   userId?: string | null;
   search?: string | null;
+  kind?: string | null;
 }): HistorySessionSummaryRecord[] {
   const db = readDb();
   const filterUser =
     options?.userId && options.userId !== "__all__"
       ? normalizeUserId(options.userId)
       : null;
+  const filterKind =
+    options?.kind === "podcast" || options?.kind === "conversation"
+      ? options.kind
+      : null;
   const query = options?.search?.trim().toLowerCase() ?? "";
 
   return db.sessions
     .filter((s) => {
+      const sKind: HistorySessionKind =
+        s.kind === "podcast" ? "podcast" : "conversation";
+      if (filterKind && sKind !== filterKind) return false;
       if (filterUser && normalizeUserId(s.userId) !== filterUser) return false;
       if (!query) return true;
       if (s.title.toLowerCase().includes(query)) return true;
       if (s.agentName.toLowerCase().includes(query)) return true;
       if (s.userId.toLowerCase().includes(query)) return true;
       if (s.conversationId?.toLowerCase().includes(query)) return true;
+      if (s.podcastMeta?.topic?.toLowerCase().includes(query)) return true;
       return s.messages.some((m) => m.content.toLowerCase().includes(query));
     })
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
@@ -409,13 +456,109 @@ export function updateHistorySession(
   return updated;
 }
 
-export function deleteHistorySession(id: string): boolean {
+export function upsertPodcastHistorySession(episode: {
+  id: string;
+  userId?: string | null;
+  title: string;
+  topic: string;
+  style: string;
+  tone: string;
+  host1Name: string;
+  host1Voice: string;
+  host2Name: string;
+  host2Voice: string;
+  scriptModel: string;
+  ttsModel: string;
+  sourceNames: string[];
+  lines: Array<{ speaker: string; text: string }>;
+  audioBytes: number;
+  estimatedDurationSecs: number;
+  createdAt: string;
+}): HistorySessionRecord {
+  const db = readDb();
+  const existingIdx = db.sessions.findIndex(
+    (s) => s.kind === "podcast" && s.podcastEpisodeId === episode.id
+  );
+  if (existingIdx !== -1) {
+    return db.sessions[existingIdx];
+  }
+
+  const baseMs = new Date(episode.createdAt).getTime() || Date.now();
+  const messages: HistoryMessageRecord[] = episode.lines.map((line, i) => ({
+    id: `podmsg_${episode.id}_${i}`,
+    role:
+      line.speaker.toLowerCase() === episode.host1Name.toLowerCase()
+        ? "user"
+        : "agent",
+    speakerName: line.speaker,
+    content: line.text,
+    timestamp: new Date(baseMs + i * 1000).toISOString(),
+  }));
+
+  const record: HistorySessionRecord = {
+    id: `hist_${episode.id}`,
+    kind: "podcast",
+    podcastEpisodeId: episode.id,
+    podcastMeta: {
+      host1Name: episode.host1Name,
+      host1Voice: episode.host1Voice,
+      host2Name: episode.host2Name,
+      host2Voice: episode.host2Voice,
+      style: episode.style,
+      tone: episode.tone,
+      topic: episode.topic,
+      sourceNames: episode.sourceNames,
+      scriptModel: episode.scriptModel,
+      ttsModel: episode.ttsModel,
+      audioBytes: episode.audioBytes,
+    },
+    conversationId: episode.id,
+    userId: normalizeUserId(episode.userId),
+    agentId: "",
+    agentName: `Podcast (${episode.host1Name} & ${episode.host2Name})`,
+    title: episode.title,
+    connectionType: "webrtc",
+    status: "completed",
+    startedAt: episode.createdAt,
+    endedAt: new Date(
+      baseMs + Math.max(1, episode.estimatedDurationSecs) * 1000
+    ).toISOString(),
+    durationSecs: Math.max(1, Math.round(episode.estimatedDurationSecs)),
+    interruptionCount: 0,
+    endReason: `AI Podcast · ${episode.host1Voice} & ${episode.host2Voice}`,
+    messages,
+    updatedAt: episode.createdAt,
+  };
+
+  db.sessions.unshift(record);
+  writeDb(db);
+  return record;
+}
+
+export function deletePodcastFromHistory(podcastEpisodeId: string): boolean {
   const db = readDb();
   const before = db.sessions.length;
-  db.sessions = db.sessions.filter((s) => s.id !== id);
+  db.sessions = db.sessions.filter(
+    (s) => !(s.kind === "podcast" && s.podcastEpisodeId === podcastEpisodeId)
+  );
   if (db.sessions.length === before) return false;
   writeDb(db);
   return true;
+}
+
+export function deleteHistorySession(id: string): {
+  deleted: boolean;
+  podcastEpisodeId: string | null;
+} {
+  const db = readDb();
+  const target = db.sessions.find((s) => s.id === id);
+  if (!target) return { deleted: false, podcastEpisodeId: null };
+  db.sessions = db.sessions.filter((s) => s.id !== id);
+  writeDb(db);
+  return {
+    deleted: true,
+    podcastEpisodeId: target.podcastEpisodeId ?? null,
+  };
 }
 
 export function clearHistorySessions(userId?: string | null): number {

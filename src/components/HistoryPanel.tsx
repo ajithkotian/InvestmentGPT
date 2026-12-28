@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -10,6 +10,9 @@ import {
   History,
   Loader2,
   MessageSquare,
+  Pause,
+  Play,
+  Podcast,
   RefreshCw,
   Search,
   Sparkles,
@@ -27,6 +30,7 @@ import type {
   HistorySessionSummary,
   HistoryUserSummary,
 } from "@/types/voice";
+import { getPodcastAudioUrl } from "@/lib/podcast-api";
 import {
   clearHistorySessionsApi,
   deleteHistorySessionApi,
@@ -89,6 +93,9 @@ export function HistoryPanel({
   );
   const [userInput, setUserInput] = useState<string>(activeUserId);
   const [search, setSearch] = useState("");
+  const [kindFilter, setKindFilter] = useState<
+    "all" | "conversation" | "podcast"
+  >("all");
   const [sessions, setSessions] = useState<HistorySessionSummary[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null
@@ -96,6 +103,13 @@ export function HistoryPanel({
   const [selectedSession, setSelectedSession] = useState<HistorySession | null>(
     null
   );
+
+  // Inline podcast audio playback state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [isPlayingPodcast, setIsPlayingPodcast] = useState(false);
+  const [podcastTime, setPodcastTime] = useState(0);
+  const [podcastDuration, setPodcastDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
 
   const [loadingList, setLoadingList] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -112,15 +126,39 @@ export function HistoryPanel({
     setUserInput(activeUserId);
   }, [activeUserId]);
 
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, selectedSession?.id]);
+
+  useEffect(() => {
+    setIsPlayingPodcast(false);
+    setPodcastTime(0);
+    setPodcastDuration(0);
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+  }, [selectedSessionId, open]);
+
   // When opening, default filter to current user if they have sessions, else all users
   const loadData = useCallback(
-    async (userFilter: string, query: string, preferFallbackAll = false) => {
+    async (
+      userFilter: string,
+      query: string,
+      preferFallbackAll = false,
+      activeKind: "all" | "conversation" | "podcast" = kindFilter
+    ) => {
       setLoadingList(true);
       setError(null);
       try {
         const [userList, sessionList] = await Promise.all([
           fetchHistoryUsers(),
-          fetchHistorySessions({ userId: userFilter, search: query }),
+          fetchHistorySessions({
+            userId: userFilter,
+            search: query,
+            kind: activeKind,
+          }),
         ]);
         setUsers(userList);
 
@@ -131,13 +169,15 @@ export function HistoryPanel({
           userFilter !== ALL_USERS_VALUE &&
           sessionList.length === 0 &&
           userList.length > 0 &&
-          !query.trim()
+          !query.trim() &&
+          activeKind === "all"
         ) {
           effectiveFilter = ALL_USERS_VALUE;
           setSelectedUserFilter(ALL_USERS_VALUE);
           effectiveList = await fetchHistorySessions({
             userId: ALL_USERS_VALUE,
             search: query,
+            kind: activeKind,
           });
         }
 
@@ -168,7 +208,7 @@ export function HistoryPanel({
         setLoadingList(false);
       }
     },
-    [normalizedActiveUser, onSessionCountChange]
+    [kindFilter, normalizedActiveUser, onSessionCountChange]
   );
 
   useEffect(() => {
@@ -179,14 +219,14 @@ export function HistoryPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, refreshSignal]);
 
-  // Reload sessions when user filter changes
+  // Reload sessions when user filter or content kind changes
   useEffect(() => {
     if (!open) return;
     setConfirmClear(false);
     setConfirmDeleteId(null);
-    loadData(selectedUserFilter, search, false);
+    loadData(selectedUserFilter, search, false, kindFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedUserFilter]);
+  }, [selectedUserFilter, kindFilter]);
 
   // Debounced search
   useEffect(() => {
@@ -472,9 +512,36 @@ export function HistoryPanel({
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search questions, replies, agent…"
+                  placeholder="Search questions, replies, podcasts…"
                   className="h-9 w-full rounded-xl border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
+              </div>
+
+              {/* Content type filter: All / Voice & Chat / Podcasts */}
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-background/70 p-0.5">
+                {(
+                  [
+                    { value: "all", label: "All" },
+                    { value: "conversation", label: "Voice & Chat" },
+                    { value: "podcast", label: "Podcasts" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setKindFilter(opt.value)}
+                    className={cn(
+                      "rounded-md py-1 text-[10px] font-medium transition-colors",
+                      kindFilter === opt.value
+                        ? opt.value === "podcast"
+                          ? "bg-violet-500/20 text-violet-300"
+                          : "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               {sessions.length > 0 && (
@@ -558,18 +625,25 @@ export function HistoryPanel({
                         <p className="line-clamp-1 text-xs font-semibold text-foreground">
                           {s.title}
                         </p>
-                        <span
-                          className={cn(
-                            "shrink-0 rounded-full px-1.5 py-[1px] text-[9px] font-medium uppercase",
-                            s.status === "active"
-                              ? "bg-emerald-500/15 text-emerald-400"
-                              : s.status === "error"
-                              ? "bg-red-500/15 text-red-400"
-                              : "bg-muted text-muted-foreground"
-                          )}
-                        >
-                          {s.status}
-                        </span>
+                        {s.kind === "podcast" ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/20 px-1.5 py-[1px] text-[9px] font-medium uppercase text-violet-300">
+                            <Podcast className="h-2.5 w-2.5" />
+                            Podcast
+                          </span>
+                        ) : (
+                          <span
+                            className={cn(
+                              "shrink-0 rounded-full px-1.5 py-[1px] text-[9px] font-medium uppercase",
+                              s.status === "active"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : s.status === "error"
+                                ? "bg-red-500/15 text-red-400"
+                                : "bg-muted text-muted-foreground"
+                            )}
+                          >
+                            {s.status}
+                          </span>
+                        )}
                       </div>
 
                       <p className="line-clamp-1 text-[11px] text-muted-foreground">
@@ -636,11 +710,17 @@ export function HistoryPanel({
                         {selectedSession.userId}
                       </span>
                       <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px]">
-                        <Sparkles className="h-2.5 w-2.5 text-teal-400" />
+                        {selectedSession.kind === "podcast" ? (
+                          <Podcast className="h-2.5 w-2.5 text-violet-400" />
+                        ) : (
+                          <Sparkles className="h-2.5 w-2.5 text-teal-400" />
+                        )}
                         {selectedSession.agentName}
                       </span>
                       <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 font-mono text-[10px] uppercase">
-                        {selectedSession.connectionType}
+                        {selectedSession.kind === "podcast"
+                          ? "AUDIO WAV"
+                          : selectedSession.connectionType}
                       </span>
                       <span className="font-mono text-[10px]">
                         {formatSessionDate(selectedSession.startedAt)} ·{" "}
@@ -722,6 +802,108 @@ export function HistoryPanel({
                   </div>
                 </div>
 
+                {/* Inline Podcast Audio Player (replays locally stored WAV from data/podcasts/) */}
+                {selectedSession.kind === "podcast" &&
+                  selectedSession.podcastEpisodeId && (
+                    <div className="shrink-0 border-b border-border bg-gradient-to-r from-teal-500/8 via-background/60 to-violet-500/10 px-5 py-3.5">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Button
+                          type="button"
+                          size="icon"
+                          onClick={() => {
+                            const el = audioRef.current;
+                            if (!el) return;
+                            if (el.paused) void el.play();
+                            else el.pause();
+                          }}
+                          className="h-9 w-9 shrink-0 rounded-full bg-teal-500 text-slate-950 hover:bg-teal-400"
+                          aria-label={isPlayingPodcast ? "Pause podcast" : "Play podcast"}
+                        >
+                          {isPlayingPodcast ? (
+                            <Pause className="h-4 w-4" />
+                          ) : (
+                            <Play className="h-4 w-4 translate-x-[1px]" />
+                          )}
+                        </Button>
+                        <span className="w-11 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatDuration(podcastTime)}
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={
+                            podcastDuration ||
+                            selectedSession.durationSecs ||
+                            120
+                          }
+                          step={0.1}
+                          value={podcastTime}
+                          onChange={(e) => {
+                            const next = Number(e.target.value);
+                            setPodcastTime(next);
+                            if (audioRef.current) {
+                              audioRef.current.currentTime = next;
+                            }
+                          }}
+                          className="h-1.5 min-w-[120px] flex-1 cursor-pointer accent-teal-400"
+                        />
+                        <span className="w-11 shrink-0 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatDuration(
+                            podcastDuration || selectedSession.durationSecs
+                          )}
+                        </span>
+                        <select
+                          value={playbackRate}
+                          onChange={(e) =>
+                            setPlaybackRate(Number(e.target.value))
+                          }
+                          aria-label="Playback speed"
+                          className="h-7 rounded-lg border border-border bg-background px-1.5 font-mono text-[10px] text-foreground"
+                        >
+                          <option value={0.8}>0.8x</option>
+                          <option value={1}>1.0x</option>
+                          <option value={1.25}>1.25x</option>
+                          <option value={1.5}>1.5x</option>
+                        </select>
+                        <a
+                          href={getPodcastAudioUrl(
+                            selectedSession.podcastEpisodeId
+                          )}
+                          download={`${selectedSession.title
+                            .replace(/[^a-z0-9]+/gi, "-")
+                            .toLowerCase()}.wav`}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-accent"
+                        >
+                          <Download className="h-3 w-3" />
+                          WAV
+                        </a>
+                      </div>
+                      {selectedSession.podcastMeta?.sourceNames?.length ? (
+                        <p className="mt-2 truncate text-[10px] text-muted-foreground">
+                          Grounded in:{" "}
+                          {selectedSession.podcastMeta.sourceNames.join(", ")}
+                        </p>
+                      ) : null}
+                      <audio
+                        ref={audioRef}
+                        key={selectedSession.podcastEpisodeId}
+                        src={getPodcastAudioUrl(
+                          selectedSession.podcastEpisodeId
+                        )}
+                        onPlay={() => setIsPlayingPodcast(true)}
+                        onPause={() => setIsPlayingPodcast(false)}
+                        onEnded={() => setIsPlayingPodcast(false)}
+                        onTimeUpdate={(e) =>
+                          setPodcastTime(e.currentTarget.currentTime)
+                        }
+                        onLoadedMetadata={(e) =>
+                          setPodcastDuration(e.currentTarget.duration || 0)
+                        }
+                        className="hidden"
+                      />
+                    </div>
+                  )}
+
                 {/* Session Transcript Timeline */}
                 <div className="custom-scrollbar flex-1 space-y-4 overflow-y-auto px-5 py-4">
                   {selectedSession.messages.length === 0 ? (
@@ -784,8 +966,21 @@ export function HistoryPanel({
                           >
                             <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted-foreground">
                               <span className="font-medium text-foreground/80">
-                                {isUser ? "You" : selectedSession.agentName}
+                                {msg.speakerName
+                                  ? msg.speakerName
+                                  : isUser
+                                  ? "You"
+                                  : selectedSession.agentName}
                               </span>
+                              {selectedSession.kind === "podcast" &&
+                                selectedSession.podcastMeta && (
+                                  <span className="font-mono text-[9px] opacity-65">
+                                    {msg.speakerName ===
+                                    selectedSession.podcastMeta.host1Name
+                                      ? selectedSession.podcastMeta.host1Voice
+                                      : selectedSession.podcastMeta.host2Voice}
+                                  </span>
+                                )}
                               <span className="font-mono text-[10px]">
                                 {formatTimestamp(new Date(msg.timestamp))}
                               </span>
